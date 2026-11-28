@@ -20,6 +20,12 @@ public protocol LienReseau: AnyObject, Sendable {
     func fermer()
     /// Description lisible (adresse, interface) pour le diagnostic.
     var description: String { get }
+    /// Octets confiés à `envoyer` et pas encore partis (contre-pression du presse-papiers).
+    var octetsEnAttente: Int { get }
+}
+
+public extension LienReseau {
+    var octetsEnAttente: Int { 0 }
 }
 
 /// Canal temps réel (UDP) vers un pair.

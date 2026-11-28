@@ -67,6 +67,7 @@ final class Controleur {
         let moteur = Moteur(config: config, injecteur: InjecteurMac(), curseur: curseur, pressePapiers: pressePapiers,
                             magasin: magasin, observateur: observateur)
         pressePapiers.relier { [moteur] compteur, lire in moteur.compteurPressePapiers(compteur, lire: lire) }
+        pressePapiers.signalerChangementPossible()   // référence prise au lancement : la première copie partira
         moteur.definirPrincipal(principal)
         self.moteur = moteur
 
@@ -160,7 +161,7 @@ final class Controleur {
     func connecter(hote: String) { moteur?.ouvrirAppairage(); reseau?.connecter(hote: hote.trimmingCharacters(in: .whitespaces)) }
     func ouvrirAppairage(_ oui: Bool) { moteur?.ouvrirAppairage(oui); rafraichir() }
     func modifierDisposition(_ d: Disposition) { moteur?.modifierDisposition(d); rafraichir() }
-    func oublier(_ id: IdPair) { magasin.oublier(id: id); rafraichir() }
+    func oublier(_ id: IdPair) { magasin.oublier(id: id); moteur?.couper(id); rafraichir() }
     func demanderPermissions() { Permissions.demander() }
 
     var macsAppaires: [(id: IdPair, nom: String)] { magasin.liste }

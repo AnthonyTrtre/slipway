@@ -4,6 +4,7 @@
 /// - un contenu déjà envoyé (même empreinte) n'est pas renvoyé.
 public struct SynchroPressePapiers: Equatable, Sendable {
     private var dernierCompteurVu: Int?
+    private var compteurAvantObservation: Int?
     private var compteurEcritParNous: Int?
     private var derniereEmpreinte: UInt64?
     private var prochainId: UInt32 = 1
@@ -13,9 +14,15 @@ public struct SynchroPressePapiers: Equatable, Sendable {
     /// Le compteur local a peut-être changé. Rend vrai s'il faut lire le texte et appeler `preparerEnvoi`.
     /// La toute première observation sert de référence : on ne pousse pas le presse-papiers déjà présent au lancement.
     public mutating func compteurLocal(_ compteur: Int) -> Bool {
-        defer { dernierCompteurVu = compteur }
+        defer { compteurAvantObservation = dernierCompteurVu; dernierCompteurVu = compteur }
         guard let precedent = dernierCompteurVu else { return false }
         return compteur != precedent && compteur != compteurEcritParNous
+    }
+
+    /// La copie observée n'a été proposée à personne (contenu pas encore posé, aucun pair relié) : elle sera relue
+    /// à la prochaine vérification au lieu d'être perdue.
+    public mutating func annulerObservation() {
+        dernierCompteurVu = compteurAvantObservation
     }
 
     /// Prépare l'envoi de ce contenu, ou rien s'il est déjà connu, vide ou trop gros.
