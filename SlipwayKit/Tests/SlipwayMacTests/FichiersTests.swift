@@ -33,6 +33,7 @@ struct FichiersTests {
         #expect(fm.isExecutableFile(atPath: posee))
         #expect(try fm.destinationOfSymbolicLink(atPath: urls[0].appendingPathComponent("Contents/Actuel").path) == "MacOS")
         #expect(fm.contents(atPath: urls[1].path) == Data([0x89, 0x50, 0x4E, 0x47]))
+        for url in urls { #expect(getxattr(url.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) > 0, "quarantaine sur \(url.lastPathComponent)") }
     }
 }
 #endif
