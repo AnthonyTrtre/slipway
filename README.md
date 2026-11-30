@@ -23,7 +23,9 @@ macOS 26 ou plus récent. Interface en français.
 1. Télécharger `Slipway-<version>.dmg` dans les [Releases](https://github.com/AnthonyTrtre/slipway/releases/latest)
    et glisser Slipway dans Applications, sur chaque Mac.
 2. L'app n'est pas notarisée par Apple : au premier lancement, clic droit sur Slipway › Ouvrir (ou
-   Réglages Système › Confidentialité et sécurité › Ouvrir quand même).
+   Réglages Système › Confidentialité et sécurité › Ouvrir quand même). Avant, vérifier que l'app vient bien de son
+   auteur : `codesign -dv --verbose=2 /Applications/Slipway.app` doit afficher `TeamIdentifier=JLT7CMPSRQ`.
+   Les mises à jour suivantes, par Sparkle, sont vérifiées par une signature EdDSA.
 3. Autoriser Slipway dans Réglages Système › Confidentialité et sécurité › Accessibilité et Surveillance de l'entrée,
    puis accepter l'accès au réseau local.
 4. Sur un Mac, choisir l'autre Mac dans le menu, comparer le code à 6 chiffres et confirmer sur les deux.

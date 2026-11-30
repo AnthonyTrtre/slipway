@@ -19,7 +19,7 @@ packages:
   # Mises à jour intégrées (MIT), version épinglée : https://github.com/sparkle-project/Sparkle
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.10.0
+    revision: eef1a539a373c1f1a320624b1130fc5de7b2e100   # étiquette 2.10.0 : épinglée au commit, pas à l étiquette
 targets:
   Slipway:
     type: application

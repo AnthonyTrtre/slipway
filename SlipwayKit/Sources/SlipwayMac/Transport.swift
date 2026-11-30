@@ -128,8 +128,13 @@ final class LienTCP: LienReseau, @unchecked Sendable {
         donnees.append(UInt8(truncatingIfNeeded: enregistrement.count))
         donnees.append(UInt8(truncatingIfNeeded: enregistrement.count >> 8))
         donnees.append(contentsOf: enregistrement)
-        connexion.send(content: donnees, completion: .contentProcessed { _ in })
+        let taille = donnees.count
+        enAttente.withLock { $0 += taille }
+        connexion.send(content: donnees, completion: .contentProcessed { [weak self] _ in self?.enAttente.withLock { $0 -= taille } })
     }
+
+    private let enAttente = Mutex(0)
+    var octetsEnAttente: Int { enAttente.withLock { $0 } }
 
     /// Adresse IPv4 du pair si ce lien passe par IPv4 (mémorisée comme secours de Bonjour).
     var hoteIPv4: String? {
@@ -405,9 +410,13 @@ public final class ServiceReseau: @unchecked Sendable {
         }
         let connus = magasin.liste.map { (id: $0.id, ip: magasin.adresse(id: $0.id)) }
         var relancerRecherche = false
-        // Tentatives bloquées (résolution Bonjour ou connexion qui ne répond pas) : abandonnées.
+        // Tentatives bloquées (résolution Bonjour ou connexion qui ne répond pas) : abandonnées. Un appairage qui attend
+        // la comparaison des codes n'est pas « établi » mais répond : il n'est pas coupé.
+        let enAppairage = moteur.pairsEnAppairage()
         let bloquees = etat.withLock { e in
-            let ids = e.enCours.filter { liens[$0.key] == nil && maintenant.timeIntervalSince($0.value.depuis) > Self.delaiTentative }.map(\.key)
+            let ids = e.enCours.filter {
+                liens[$0.key] == nil && !enAppairage.contains($0.key) && maintenant.timeIntervalSince($0.value.depuis) > Self.delaiTentative
+            }.map(\.key)
             return ids.compactMap { e.enCours.removeValue(forKey: $0)?.lien }
         }
         for l in bloquees {

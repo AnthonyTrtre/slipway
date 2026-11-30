@@ -478,3 +478,20 @@ struct SessionProprietesTests {
         #expect(abs(b.positionInjectee.y - a.positionDistante.y) < 0.001)
     }
 }
+
+@Suite("Session : disposition déjà modifiée")
+struct DispositionModifieeTests {
+    /// Disposition réglée à la main (révision > 0) puis appairage d'un nouveau Mac : il est placé à côté, pas superposé.
+    @Test func nouveauMacPlaceMalgreUneDispositionModifiee() {
+        var d = Bureaux.deuxMac
+        d.revision = 3
+        var s = Session.deTest(connectes: [Bureaux.b], disposition: d)
+        _ = s.connecte(Bureaux.c, t: 0)
+        s.mettreAJourEcrans([], de: Bureaux.c, nom: "C")
+        let aRediffuser = s.mettreAJourEcrans([Bureaux.ecran(1, 0, 0, 1440, 900)], de: Bureaux.c, nom: "C")
+        #expect(aRediffuser)
+        #expect(s.disposition.revision == 4)
+        let c = s.disposition.macs[Bureaux.c]!.englobantVirtuel!
+        for autre in [Bureaux.a, Bureaux.b] { #expect(!s.disposition.macs[autre]!.englobantVirtuel!.chevauche(c)) }
+    }
+}

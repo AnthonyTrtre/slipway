@@ -1,3 +1,4 @@
+# Fichier retouché le 29/11/2026 pour que GitHub enregistre le workflow.
 # CI de Slipway.
 # - macOS : génère le projet (XcodeGen), lance les tests de SlipwayKit, compile et teste l'app, puis vérifie
 #   qu'elle démarre et reste en barre de menus.
