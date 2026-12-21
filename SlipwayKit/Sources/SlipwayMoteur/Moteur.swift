@@ -74,12 +74,14 @@ public final class Moteur: Sendable {
         var flux: ScelleurFlux?
         var datagrammes: ScelleurDatagrammes?
         var canal: CanalDatagrammes?
+        /// Un datagramme authentique est arrivé par ce canal : l'UDP passe. Avant, seuls les pings l'empruntent
+        /// (doublés sur le canal fiable) ; le reste part en TCP.
+        var canalConfirme = false
         var materiel: MaterielSession?
         var sequenceFiable: UInt32 = 0
         var sequenceTempsReel: UInt32 = 0
         var latence = StatistiquesLatence()
         var pertes = CompteurPertes()
-        var assembleur = AssembleurPressePapiers()
         var envoi: EnvoiPressePapiers?
         var fusion = FusionMouvements()
         var dernierMouvement: Double = -1
@@ -96,6 +98,9 @@ public final class Moteur: Sendable {
         var dernierPing: Double = -1
         var appairageOuvertJusqua: Double = -1
         var demandeRefusee: String?
+        /// Presse-papiers en cours de réception, par connexion. Hors de `Connexion` : muté en place, le tampon n'est
+        /// jamais recopié (une copie locale de la connexion le dupliquait à chaque morceau).
+        var assembleurs: [IdConnexion: AssembleurPressePapiers] = [:]
     }
 
     /// Effets à exécuter hors du verrou, dans l'ordre.
@@ -321,6 +326,7 @@ public final class Moteur: Sendable {
                 return []
             }
             if c.canal !== retour { c.canal = retour }   // le serveur apprend l'adresse du client (et ses changements)
+            c.canalConfirme = true
             c.pertes.noter(trame.sequence)
             s.connexions[id] = c
             guard let pair = c.idPair else { return [] }
@@ -367,7 +373,8 @@ public final class Moteur: Sendable {
             }
             for id in s.connexions.keys.sorted() {
                 viderFusion(id, dans: &s, t: t)
-                if s.connexions[id]?.phase == .etablie { envoyerMorceaux(id, dans: &s) }
+                // Contre-pression : tant que le TCP n'a pas écoulé l'envoi précédent, rien de plus (clics et touches d'abord).
+                if let c = s.connexions[id], c.phase == .etablie, c.lien.octetsEnAttente < Self.budgetPressePapiers { envoyerMorceaux(id, dans: &s) }
             }
             // Connexions jamais authentifiées (10 s) ou appairage laissé en plan (2 min) : fermées.
             for c in s.connexions.values.sorted(by: { $0.id < $1.id }) where c.phase != .etablie {
@@ -384,13 +391,15 @@ public final class Moteur: Sendable {
     /// Rappel de l'adaptateur presse-papiers : compteur courant, et lecture paresseuse du contenu (hors verrou).
     public func compteurPressePapiers(_ compteur: Int, lire: () -> ContenuPressePapiers?) {
         let doitLire = etat.withLock { $0.pressePapiers.compteurLocal(compteur) }
-        guard doitLire, let contenu = lire() else { return }
+        guard doitLire else { return }
+        guard let contenu = lire() else { etat.withLock { $0.pressePapiers.annulerObservation() }; return }
         let capacite: Capacites = contenu.format == .texteUTF8 ? .pressePapiersTexte : .pressePapiersFichiers
         commande { s, _ in
             let cibles = s.connexions.keys.sorted().filter {
                 s.connexions[$0]?.phase == .etablie && s.connexions[$0]?.materiel?.capacites.contains(capacite) == true
             }
-            guard !cibles.isEmpty, let envoi = s.pressePapiers.preparerEnvoi(contenu) else { return [] }
+            guard !cibles.isEmpty else { s.pressePapiers.annulerObservation(); return [] }
+            guard let envoi = s.pressePapiers.preparerEnvoi(contenu) else { return [] }
             for id in cibles {
                 // Un nouveau contenu remplace l'envoi en cours : l'offre suivante remet le récepteur à zéro.
                 s.connexions[id]?.envoi = envoi
@@ -405,6 +414,25 @@ public final class Moteur: Sendable {
         guard var envoi = s.connexions[id]?.envoi else { return }
         for m in envoi.morceaux(budget: Self.budgetPressePapiers) { envoyerFiable(m, connexion: id, dans: &s) }
         s.connexions[id]?.envoi = envoi.fini ? nil : envoi
+    }
+
+    /// Pairs dont l'appairage attend la comparaison des codes (le service réseau ne doit pas les couper).
+    public func pairsEnAppairage() -> Set<IdPair> {
+        etat.withLock { s in
+            Set(s.connexions.values.compactMap { c in if case .appairage = c.phase { c.idPair } else { nil } })
+        }
+    }
+
+    /// Coupe tout lien avec ce pair (Mac oublié) : il ne garde pas la main jusqu'à la prochaine coupure.
+    public func couper(_ pair: IdPair) {
+        commande { s, t in
+            var actions: [Action] = []
+            for id in s.connexions.values.filter({ $0.idPair == pair }).map(\.id).sorted() {
+                envoyerFiable(.auRevoir(raison: .appairageRefuse, texte: "Mac oublié"), connexion: id, dans: &s)
+                actions += fermer(id, dans: &s, raison: "Lien coupé : Mac oublié", t: t)
+            }
+            return actions
+        }
     }
 
     /// Liens établis, par pair (le service réseau y apprend l'adresse qui marche).
@@ -498,6 +526,7 @@ public final class Moteur: Sendable {
                 for id in s.connexions.values.filter({ $0.idPair == pair }).map(\.id) {
                     s.connexions[id]?.lien.fermer()
                     s.connexions[id] = nil
+                    s.assembleurs[id] = nil
                 }
                 effets.append(.notifier)
             case .journal(let texte):
@@ -551,11 +580,13 @@ public final class Moteur: Sendable {
             c.dernierMouvement = t
             s.connexions[id] = c
         }
-        guard let canal = c.canal, var dg = c.datagrammes else {
-            if case .ping = message { return }   // sans UDP, le canal fiable suffit à prouver que le lien vit
+        let estPing = { if case .ping = message { true } else { false } }()
+        guard let canal = c.canal, var dg = c.datagrammes, c.canalConfirme || estPing else {
             envoyerFiable(message, connexion: id, dans: &s)
             return
         }
+        // UDP pas encore confirmé (peut-être filtré) : le ping part aussi en TCP, sinon le lien tomberait en boucle.
+        if !c.canalConfirme { envoyerFiable(message, connexion: id, dans: &s); c = s.connexions[id] ?? c }
         c.sequenceTempsReel &+= 1
         let datagramme = dg.sceller(Codec.encoder(Trame(sequence: c.sequenceTempsReel, message: message)))
         c.datagrammes = dg
@@ -595,8 +626,7 @@ public final class Moteur: Sendable {
             s.connexions[id]?.latence.ajouter(allerRetour: t - Double(h) / 1e9)
         case .pressePapiersOffre, .pressePapiersMorceau:
             guard c.phase == .etablie else { return [] }
-            let resultat = c.assembleur.recevoir(trame.message)
-            s.connexions[id] = c
+            let resultat = s.assembleurs[id, default: AssembleurPressePapiers()].recevoir(trame.message)
             switch resultat {
             case .enCours: break
             case .rejete(let pourquoi): return [.journal("Presse-papiers ignoré : \(pourquoi)")]
@@ -606,7 +636,12 @@ public final class Moteur: Sendable {
             }
         case .ecrans(let liste):
             guard c.phase == .etablie, let pair = c.idPair else { return [] }
-            s.session.mettreAJourEcrans(liste.map(Ecran.init), de: pair, nom: c.materiel?.nomPair ?? "")
+            if s.session.mettreAJourEcrans(liste.map(Ecran.init), de: pair, nom: c.materiel?.nomPair ?? "") {
+                let d = s.session.disposition
+                for autre in s.connexions.values.filter({ $0.phase == .etablie }).map(\.id).sorted() {
+                    envoyerFiable(.disposition(revision: d.revision, places: d.placesDecrites), connexion: autre, dans: &s)
+                }
+            }
         case .role(let principalLabas):
             guard c.phase == .etablie else { return [] }
             // L'autre devient principal : ce Mac passe secondaire. Il devient secondaire : ce Mac reprend la main,
@@ -638,6 +673,8 @@ public final class Moteur: Sendable {
             s.demandeRefusee = nil
         }
         // Doublon (les deux Mac se sont connectés en même temps) : on garde la connexion initiée par le plus petit identifiant.
+        // Les actions de l'ancienne (curseur libéré, touches relâchées) sont gardées.
+        var avant: [Action] = []
         if let autre = connexionEtablie(pour: m.idPair, dans: s) {
             let clientVoulu = min(moi, m.idPair)
             let clientDeCelleCi = m.role == .client ? moi : m.idPair
@@ -646,12 +683,12 @@ public final class Moteur: Sendable {
                 return fermer(id, dans: &s, raison: "Connexion en double avec \(m.nomPair)", t: t)
             }
             envoyerFiable(.auRevoir(raison: .occupe, texte: "Connexion en double"), connexion: autre, dans: &s)
-            _ = fermer(autre, dans: &s, raison: "Connexion en double avec \(m.nomPair)", t: t)
+            avant = fermer(autre, dans: &s, raison: "Connexion en double avec \(m.nomPair)", t: t)
         }
         c.phase = .etablie
         if m.role == .client, let port = m.portUDPPair, port != 0 { c.canal = c.lien.ouvrirCanalTempsReel(port: port) }
         s.connexions[id] = c
-        var actions = s.session.connecte(m.idPair, t: t)
+        var actions = avant + s.session.connecte(m.idPair, t: t)
         if s.session.disposition.macs[m.idPair] == nil {
             s.session.mettreAJourEcrans([], de: m.idPair, nom: m.nomPair)
         }
@@ -668,6 +705,7 @@ public final class Moteur: Sendable {
     @discardableResult
     private func fermer(_ id: IdConnexion, dans s: inout Etat, raison: String?, t: Double) -> [Action] {
         guard let c = s.connexions.removeValue(forKey: id) else { return [] }
+        s.assembleurs[id] = nil
         c.lien.fermer()
         var actions: [Action] = []
         if let raison { actions.append(.journal(raison)) }

@@ -79,18 +79,30 @@ public struct Session: Sendable {
     }
 
     /// Mise à jour des écrans d'un Mac (message `Ecrans` reçu, ou reconfiguration locale).
-    public mutating func mettreAJourEcrans(_ ecrans: [Ecran], de mac: IdPair, nom: String) {
+    /// Rend vrai si la disposition déjà modifiée à la main a dû être complétée (nouveau Mac placé) : à rediffuser.
+    @discardableResult
+    public mutating func mettreAJourEcrans(_ ecrans: [Ecran], de mac: IdPair, nom: String) -> Bool {
+        var aRediffuser = false
         if var place = disposition.macs[mac] {
             let etaitVide = place.ecrans.isEmpty
             place.ecrans = ecrans
             if !nom.isEmpty { place.nom = nom }
             disposition.macs[mac] = place
-            if etaitVide, mac != moi, disposition.revision == 0 { disposition.placerAutomatiquement(mac) }
+            // Nouveau Mac dont les écrans arrivent : placé à côté des autres. Une disposition déjà modifiée n'est
+            // touchée que s'il tombe sur un autre Mac (sinon il restait superposé en (0, 0)).
+            let chevauche = place.englobantVirtuel.map { moi in
+                disposition.macs.contains { $0.key != mac && $0.value.englobantVirtuel?.chevauche(moi) == true }
+            } ?? false
+            if etaitVide, mac != moi, disposition.revision == 0 || chevauche {
+                disposition.placerAutomatiquement(mac)
+                if disposition.revision > 0 { disposition.revision += 1; aRediffuser = true }
+            }
         } else {
             disposition.macs[mac] = PlaceMac(nom: nom, ecrans: ecrans)
             if mac != moi { disposition.placerAutomatiquement(mac) }
         }
         recalculerDispositionActive()
+        return aRediffuser
     }
 
     private mutating func recalculerDispositionActive() {

@@ -5,6 +5,7 @@ import Carbon
 import Foundation
 import Security
 import Synchronization
+import os
 import SlipwayCoeur
 import SlipwaySecurite
 import SlipwayMoteur
@@ -54,22 +55,24 @@ public enum Trousseau {
         return SecItemCopyMatching(requete as CFDictionary, &resultat) == errSecSuccess ? resultat as? Data : nil
     }
 
-    static func ecrire(_ donnees: Data, compte: String, libelle: String) {
+    /// Rend le statut du Trousseau (`errSecSuccess` si l'élément est écrit).
+    @discardableResult
+    static func ecrire(_ donnees: Data, compte: String, libelle: String) -> OSStatus {
         let cle: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                   kSecAttrAccount as String: compte]
-        if SecItemUpdate(cle as CFDictionary, [kSecValueData as String: donnees] as CFDictionary) == errSecItemNotFound {
-            var ajout = cle
-            ajout[kSecAttrLabel as String] = libelle
-            ajout[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            ajout[kSecValueData as String] = donnees
-            SecItemAdd(ajout as CFDictionary, nil)
-        }
+        let statut = SecItemUpdate(cle as CFDictionary, [kSecValueData as String: donnees] as CFDictionary)
+        guard statut == errSecItemNotFound else { return statut }
+        var ajout = cle
+        ajout[kSecAttrLabel as String] = libelle
+        ajout[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ajout[kSecValueData as String] = donnees
+        return SecItemAdd(ajout as CFDictionary, nil)
     }
 }
 
 /// Pairs appairés : clé publique d'identité épinglée et nom. Rangés dans le Trousseau, pas dans les préférences :
 /// n'importe quel programme local peut écrire les préférences (`defaults write`) et se serait fait passer pour un
-/// Mac connu. Les anciennes préférences sont migrées une fois puis effacées.
+/// Mac connu. Les anciennes préférences ne sont plus lues (seulement effacées).
 public final class MagasinPairsMac: MagasinPairs, @unchecked Sendable {
     private let defaults: UserDefaults
     private let cle = "pairs.epingles"
@@ -80,18 +83,21 @@ public final class MagasinPairsMac: MagasinPairs, @unchecked Sendable {
     /// À n'utiliser que sous `verrou` (la valeur en mémoire y est gardée).
     private func charger(_ memoire: inout [String: String]?) -> [String: String] {
         if let m = memoire { return m }
-        var t = (Trousseau.lire(compte: cle)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
-        if t == nil, let anciens = defaults.dictionary(forKey: cle) as? [String: String] {
-            t = anciens
-            enregistrer(anciens, &memoire)
-        }
-        if Trousseau.lire(compte: cle) != nil { defaults.removeObject(forKey: cle) }   // effacées une fois copiées
+        let t = (Trousseau.lire(compte: cle)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+        // Anciennes préférences : jamais adoptées (n'importe quel programme local peut les écrire), seulement effacées.
+        defaults.removeObject(forKey: cle)
         memoire = t ?? [:]
         return memoire!
     }
 
     private func enregistrer(_ t: [String: String], _ memoire: inout [String: String]?) {
-        if let d = try? JSONEncoder().encode(t) { Trousseau.ecrire(d, compte: cle, libelle: "Slipway : Mac appairés") }
+        if let d = try? JSONEncoder().encode(t) {
+            let statut = Trousseau.ecrire(d, compte: cle, libelle: "Slipway : Mac appairés")
+            if statut != errSecSuccess {
+                Logger(subsystem: "fr.anthony.slipway", category: "trousseau")
+                    .error("Mac appairés non enregistrés au Trousseau (statut \(statut, privacy: .public)) : perdus au prochain lancement")
+            }
+        }
         memoire = t
     }
 

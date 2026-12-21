@@ -527,3 +527,86 @@ struct DispositionMoteurTests {
         #expect(banc.a.moteur.instantane().journal.count == 200)
     }
 }
+
+@Suite("Moteur : relecture de novembre 2026")
+struct RelectureTests {
+    /// Le service réseau ne coupe pas une tentative dont l'appairage attend la comparaison des codes.
+    @Test func appairageEnAttenteSignaleAuServiceReseau() {
+        var banc = Banc(appairesDAvance: false)
+        banc.connecter()
+        #expect(banc.a.moteur.pairsEnAppairage() == [banc.b.id])
+        #expect(banc.b.moteur.pairsEnAppairage() == [banc.a.id])
+        for _ in 0..<200 { banc.tic() }   // 10 s : la comparaison des codes peut prendre du temps
+        #expect(banc.a.moteur.pairsEnAppairage() == [banc.b.id])
+    }
+
+    /// UDP filtré : le lien tient (battements de cœur par TCP) et les mouvements passent par TCP.
+    @Test func udpFiltreLeLienTientEtLaSourisPasse() {
+        var banc = Banc()
+        banc.reseau.udpBloque.withLock { $0 = true }
+        banc.connecter()
+        for _ in 0..<100 { banc.tic() }   // 5 s, bien au-delà du délai de perte (2 s)
+        #expect(banc.a.moteur.instantane().pairs.count == 1)
+        #expect(banc.b.moteur.instantane().pairs.count == 1)
+        #expect(banc.passerSurB())
+        banc.b.injecteur.vider()
+        banc.horloge.avancer(0.01)
+        _ = banc.a.moteur.evenementLocal(.mouvement(position: .zero, delta: Point(x: 3, y: 0)))
+        banc.reseau.pomper()
+        #expect(banc.b.injecteur.mouvements.count == 1)
+    }
+
+    /// Une seconde connexion avec un pair déjà relié : l'ancienne fermée libère le curseur du Mac qui pilotait.
+    @Test func connexionEnDoubleLibereLeCurseur() {
+        var banc = Banc()
+        banc.connecter()
+        #expect(banc.passerSurB())
+        // Nouvelle connexion initiée par le Mac au plus petit identifiant : c'est elle qui est gardée.
+        let (client, serveur) = banc.a.id < banc.b.id ? (banc.a, banc.b) : (banc.b, banc.a)
+        let lienC = LienTest(reseau: banc.reseau, description: "C→S")
+        let lienS = LienTest(reseau: banc.reseau, description: "S→C")
+        lienC.moteurServeur = serveur.moteur
+        lienC.clientMoteur = client.moteur
+        let idS = serveur.moteur.connexionOuverte(lienS, role: .serveur)
+        lienC.relier(a: serveur.moteur, connexion: idS)
+        let idC = client.moteur.connexionOuverte(lienC, role: .client)
+        lienS.relier(a: client.moteur, connexion: idC)
+        banc.reseau.pomper()
+        #expect(banc.a.moteur.instantane().mode == .local)
+        #expect(banc.a.curseur.appels.last?.hasPrefix("liberer") == true)
+        #expect(banc.a.moteur.instantane().pairs.count == 1)
+    }
+
+    @Test func macOublieCoupeLeLien() {
+        var banc = Banc()
+        banc.connecter()
+        banc.a.moteur.couper(banc.b.id)
+        banc.reseau.pomper()
+        #expect(banc.a.moteur.instantane().pairs.isEmpty)
+        #expect(banc.b.moteur.instantane().pairs.isEmpty)
+    }
+
+    /// Copie faite pendant que l'autre Mac n'est pas relié : envoyée à la vérification qui suit la reconnexion.
+    @Test func copieSansPairEnvoyeeApresReconnexion() {
+        var banc = Banc()
+        banc.a.moteur.compteurPressePapiers(banc.a.pressePapiers.compteur) { banc.a.pressePapiers.contenu }   // référence
+        banc.a.pressePapiers.copier("copié hors ligne")
+        banc.a.moteur.compteurPressePapiers(banc.a.pressePapiers.compteur) { banc.a.pressePapiers.contenu }
+        banc.connecter()
+        banc.a.moteur.compteurPressePapiers(banc.a.pressePapiers.compteur) { banc.a.pressePapiers.contenu }
+        banc.reseau.pomper()
+        #expect(banc.b.pressePapiers.texte == "copié hors ligne")
+    }
+
+    /// Contenu pas encore posé par l'app source au moment de la lecture : relu à la vérification suivante.
+    @Test func copieLueTropTotRelueEnsuite() {
+        var banc = Banc()
+        banc.connecter()
+        banc.a.moteur.compteurPressePapiers(banc.a.pressePapiers.compteur) { banc.a.pressePapiers.contenu }   // référence
+        banc.a.pressePapiers.copier("posé en retard")
+        banc.a.moteur.compteurPressePapiers(banc.a.pressePapiers.compteur) { nil }
+        banc.a.moteur.compteurPressePapiers(banc.a.pressePapiers.compteur) { banc.a.pressePapiers.contenu }
+        banc.reseau.pomper()
+        #expect(banc.b.pressePapiers.texte == "posé en retard")
+    }
+}

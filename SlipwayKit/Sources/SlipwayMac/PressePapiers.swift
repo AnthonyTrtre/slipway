@@ -150,7 +150,15 @@ enum EcrivainFichiers {
         }
         // Droits des dossiers à la fin, des plus profonds aux racines (un dossier en lecture seule bloquerait la suite).
         for (chemin, mode) in dossiers.reversed() { try? fm.setAttributes([.posixPermissions: Int(mode)], ofItemAtPath: chemin) }
-        return lot.racines.map { base.appendingPathComponent($0) }
+        // Quarantaine, comme un fichier reçu par AirDrop : Gatekeeper vérifie une app ou un script avant sa première ouverture.
+        let racines = lot.racines.map { base.appendingPathComponent($0) }
+        for var url in racines {
+            var valeurs = URLResourceValues()
+            valeurs.quarantineProperties = [kLSQuarantineAgentNameKey as String: "Slipway",
+                                            kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
+            try? url.setResourceValues(valeurs)
+        }
+        return racines
     }
 }
 #endif
